@@ -1,0 +1,312 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Flappy Bird - VSCode (arquivo único)</title>
+  <style>
+    /* Reset rápido */
+    *{box-sizing:border-box;margin:0;padding:0}
+    html,body{height:100%;background:linear-gradient(#87CEEB,#70B8E8);font-family:Inter, system-ui, Arial, sans-serif}
+
+    /* Área do jogo centrada */
+    .wrap{min-height:100%;display:flex;align-items:center;justify-content:center;padding:24px}
+    .game-container{width:420px;height:640px;background:linear-gradient(#9BE7FF,#6EC1FF);border-radius:12px;box-shadow:0 10px 30px rgba(0,0,0,0.15);overflow:hidden;position:relative}
+
+    /* Canvas ocupa todo o container */
+    canvas{display:block;width:100%;height:100%;background:transparent}
+
+    /* Painel superior com instruções e score */
+    .hud{position:absolute;left:12px;top:12px;z-index:50;color:#fff;font-weight:700;text-shadow:0 2px 4px rgba(0,0,0,0.25)}
+    .score{font-size:28px}
+    .small{font-size:12px;font-weight:600;opacity:0.9}
+
+    /* Tela de game over */
+    .overlay{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;z-index:60}
+    .panel{background:rgba(255,255,255,0.98);backdrop-filter:blur(4px);padding:18px;border-radius:10px;box-shadow:0 6px 20px rgba(0,0,0,0.15);text-align:center;width:86%}
+    .panel h2{margin-bottom:6px}
+    .btn{display:inline-block;margin-top:10px;padding:8px 14px;border-radius:8px;background:#5FB0FF;color:#05345A;font-weight:800;cursor:pointer}
+
+    /* Mobile friendly touch hint */
+    .hint{position:absolute;bottom:14px;left:50%;transform:translateX(-50%);z-index:50;color:#fff;font-weight:700;opacity:0.95}
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="game-container" id="gameRoot">
+      <!-- HUD externo: pontuação e instruções -->
+      <div class="hud">
+        <div class="score" id="score">0</div>
+        <div class="small">Pressione Espaço ou toque para pular</div>
+      </div>
+
+      <!-- Canvas do jogo -->
+      <canvas id="gameCanvas" width="420" height="640"></canvas>
+
+      <!-- Overlay de Game Over (escondido por JS, mostra ao fim) -->
+      <div class="overlay" id="overlay" style="display:none">
+        <div class="panel">
+          <h2>Game Over</h2>
+          <div id="finalScore">Pontuação: 0</div>
+          <div class="btn" id="restartBtn">Reiniciar</div>
+        </div>
+      </div>
+
+      <div class="hint">Clique / Toque / Espaço</div>
+    </div>
+  </div>
+
+  <script>
+    /*
+      Flappy Bird - arquivo único (HTML + CSS + JS)
+      Comentários em português explicando o que cada parte faz.
+
+      Estrutura geral:
+      - Usamos um canvas para desenhar o pássaro, canos e o chão.
+      - O jogador pressiona Espaço ou toca para aplicar uma velocidade para cima (flap).
+      - Gravidade puxa o pássaro para baixo.
+      - Canos nascem do lado direito e se movem para esquerda.
+      - Pontuação aumenta quando o pássaro passa entre os canos.
+    */
+
+    // Elementos do DOM
+    const canvas = document.getElementById('gameCanvas');
+    const ctx = canvas.getContext('2d');
+    const scoreEl = document.getElementById('score');
+    const overlay = document.getElementById('overlay');
+    const finalScore = document.getElementById('finalScore');
+    const restartBtn = document.getElementById('restartBtn');
+
+    // Tamanho lógico do jogo (em pixels) - mantemos fixo para simplicidade
+    const WIDTH = canvas.width; // 420
+    const HEIGHT = canvas.height; // 640
+
+    // Estado do jogo
+    let frames = 0;
+    let gameOver = false;
+    let pipes = []; // array de canos
+    let score = 0;
+
+    // Pássaro
+    const bird = {
+      x: 80,
+      y: HEIGHT/2,
+      w: 34,
+      h: 24,
+      vel: 0,      // velocidade atual (px/frame)
+      gravity: 0.55, // aceleração para baixo
+      lift: -10,   // impulso do flap
+      rotation: 0, // ângulo para desenhar inclinação
+    };
+
+    // Chão (simples linha invisível para colisão)
+    const ground = { y: HEIGHT - 80 };
+
+    // Canos
+    const PIPE_WIDTH = 70;
+    const PIPE_GAP = 160; // espaço vertical entre cano superior e inferior
+    const PIPE_INTERVAL = 110; // frames entre a geração de novos canos
+    const PIPE_SPEED = 2.2; // velocidade horizontal dos canos
+
+    // ---------- Funções utilitárias ----------
+    function rand(min, max){
+      return Math.floor(Math.random() * (max - min + 1)) + min;
+    }
+
+    // Cria um par de canos (topo e base) com altura aleatória
+    function spawnPipe(){
+      const topHeight = rand(60, ground.y - PIPE_GAP - 60);
+      const pipe = {
+        x: WIDTH + 20,
+        w: PIPE_WIDTH,
+        topHeight: topHeight,
+        bottomY: topHeight + PIPE_GAP,
+        passed: false // se o pássaro já passou por esse cano (para contar pontos)
+      };
+      pipes.push(pipe);
+    }
+
+    // Reinicia o jogo
+    function reset(){
+      frames = 0;
+      gameOver = false;
+      pipes = [];
+      score = 0;
+      bird.x = 80;
+      bird.y = HEIGHT/2;
+      bird.vel = 0;
+      overlay.style.display = 'none';
+      scoreEl.textContent = score;
+      loop();
+    }
+
+    // Evento de flap (pular)
+    function flap(){
+      if (gameOver) return;
+      bird.vel = bird.lift; // aplica impulso
+    }
+
+    // Detecta colisão entre retângulos (AABB)
+    function rectsCollide(a, b){
+      return !(a.x + a.w < b.x || a.x > b.x + b.w || a.y + a.h < b.y || a.y > b.y + b.h);
+    }
+
+    // Função principal de atualização da lógica do jogo
+    function update(){
+      frames++;
+
+      // Aplica gravidade ao pássaro
+      bird.vel += bird.gravity;
+      bird.y += bird.vel;
+
+      // Rotaciona o pássaro conforme a velocidade para dar sensação de inclinação
+      bird.rotation = Math.min((bird.vel / 10) * 45, 45);
+
+      // Gera canos em intervalos
+      if (frames % PIPE_INTERVAL === 0) spawnPipe();
+
+      // Move os canos e remove os que saíram da tela
+      for (let i = pipes.length - 1; i >= 0; i--) {
+        const p = pipes[i];
+        p.x -= PIPE_SPEED;
+
+        // Checa se o pássaro passou pelo cano para incrementar pontos
+        if (!p.passed && p.x + p.w < bird.x) {
+          p.passed = true;
+          score += 1;
+          scoreEl.textContent = score;
+        }
+
+        // Colisão com cano: verificamos colisão com o topo e com o cano inferior
+        const birdRect = {x: bird.x, y: bird.y, w: bird.w, h: bird.h};
+        const topRect = {x: p.x, y: 0, w: p.w, h: p.topHeight};
+        const bottomRect = {x: p.x, y: p.bottomY, w: p.w, h: ground.y - p.bottomY};
+
+        if (rectsCollide(birdRect, topRect) || rectsCollide(birdRect, bottomRect)) {
+          endGame();
+        }
+
+        // Remove canos fora da tela
+        if (p.x + p.w < -50) pipes.splice(i,1);
+      }
+
+      // Colisão com o chão
+      if (bird.y + bird.h > ground.y) {
+        bird.y = ground.y - bird.h; // impedir que saia da tela
+        endGame();
+      }
+
+      // Colisão com teto superior (opcional)
+      if (bird.y < -20) {
+        bird.y = -20; bird.vel = 0;
+      }
+    }
+
+    // Função de desenho (render)
+    function draw(){
+      // Limpa o canvas
+      ctx.clearRect(0,0,WIDTH,HEIGHT);
+
+      // --- CENÁRIO SIMPLES ---
+      // Céu (já no CSS de fundo) -> desenhamos nuvens / chão simples
+
+      // Desenha chão:
+      ctx.fillStyle = '#5DADE2';
+      ctx.fillRect(0, ground.y, WIDTH, HEIGHT - ground.y);
+
+      // Desenha canos
+      for (const p of pipes){
+        // cano superior
+        ctx.fillStyle = '#2E7D32';
+        roundRect(ctx, p.x, 0, p.w, p.topHeight, 6, true, false);
+        // cano inferior
+        roundRect(ctx, p.x, p.bottomY, p.w, ground.y - p.bottomY, 6, true, false);
+        // detalhe: borda
+        ctx.strokeStyle = 'rgba(0,0,0,0.08)';
+        ctx.strokeRect(p.x, 0, p.w, p.topHeight);
+        ctx.strokeRect(p.x, p.bottomY, p.w, ground.y - p.bottomY);
+      }
+
+      // Desenha o pássaro (retângulo com 'asa')
+      ctx.save();
+      // posiciona o sistema de coordenadas no centro do pássaro para rotacionar
+      ctx.translate(bird.x + bird.w/2, bird.y + bird.h/2);
+      ctx.rotate(bird.rotation * Math.PI/180);
+      // corpo
+      ctx.fillStyle = '#FFDD57';
+      roundRect(ctx, -bird.w/2, -bird.h/2, bird.w, bird.h, 6, true, false);
+      // olho
+      ctx.fillStyle = '#222';
+      ctx.beginPath();
+      ctx.arc(bird.w/4 - bird.w/2, -3, 3, 0, Math.PI*2);
+      ctx.fill();
+      ctx.restore();
+
+      // Indicador de velocidade (pequeno): ajuda a visualizar
+      // ctx.fillStyle = '#000'; ctx.fillText('vel: '+bird.vel.toFixed(2), 8, 22);
+    }
+
+    // Função para desenhar retângulos arredondados mais facilmente
+    function roundRect(ctx, x, y, w, h, r, fill, stroke){
+      if (typeof stroke === 'undefined') stroke = true;
+      if (typeof r === 'undefined') r = 5;
+      ctx.beginPath();
+      ctx.moveTo(x + r, y);
+      ctx.arcTo(x + w, y, x + w, y + h, r);
+      ctx.arcTo(x + w, y + h, x, y + h, r);
+      ctx.arcTo(x, y + h, x, y, r);
+      ctx.arcTo(x, y, x + w, y, r);
+      ctx.closePath();
+      if (fill) ctx.fill();
+      if (stroke) ctx.stroke();
+    }
+
+    // Encerrar o jogo: exibir overlay e parar a lógica
+    function endGame(){
+      if (gameOver) return;
+      gameOver = true;
+      finalScore.textContent = 'Pontuação: ' + score;
+      overlay.style.display = 'flex';
+    }
+
+    // Loop principal com requestAnimationFrame
+    let rafId = null;
+    function loop(){
+      if (gameOver) return cancelAnimationFrame(rafId);
+      update();
+      draw();
+      rafId = requestAnimationFrame(loop);
+    }
+
+    // Eventos de entrada
+    window.addEventListener('keydown', (e)=>{
+      if (e.code === 'Space'){
+        e.preventDefault();
+        if (gameOver) reset(); else flap();
+      }
+    });
+
+    // Clique / toque
+    canvas.addEventListener('pointerdown', (e)=>{
+      if (gameOver) reset(); else flap();
+    });
+
+    // Botão reiniciar
+    restartBtn.addEventListener('click', reset);
+
+    // Inicia o jogo automaticamente
+    reset();
+
+    // Ajuste visual para alta densidade de pixels (opcional)
+    (function adjustDPR(){
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      canvas.width = WIDTH * dpr;
+      canvas.height = HEIGHT * dpr;
+      canvas.style.width = WIDTH + 'px';
+      canvas.style.height = HEIGHT + 'px';
+      ctx.setTransform(dpr,0,0,dpr,0,0);
+    })();
+
+  </script>
+</body>
+</html>
